@@ -23,8 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
 
 # Calls excluded from fuzzing batches by default: reboot shuts down the VM,
-# kill(-1) can terminate the runner, pause blocks until per-prog timeout, and
-# exit/exit_group abort the remaining calls in a multi-call test program.
+# kill(-1) can terminate the runner, pause blocks until per-prog timeout,
+# exit/exit_group abort remaining calls, and rt_sigreturn triggers a known
+# unfixed Ring-0 #GP in Asterinas (_xrstor64) that halts the batch VM immediately
+# (archived in work/triage/crashes & work/preserved; pass --allow-disruptive to re-enable).
 DEFAULT_DENY_BASES = {"reboot", "kill", "pause", "exit", "exit_group"}
 
 TABLE_RE = re.compile(

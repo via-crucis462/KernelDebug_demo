@@ -33,20 +33,60 @@ from runner import batch as batch_mod  # noqa: E402
 from runner import qemu as qemu_mod  # noqa: E402
 
 AT_LOC_RE = re.compile(r"\bat\s+([A-Za-z0-9_./-]+:\d+)")
+ASTER_PREFIX_RE = re.compile(r"^.*?/asterinas/")
 HEX_RE = re.compile(r"0x[0-9a-fA-F]+")
 CALL_ERRNO_RE = re.compile(r"### call=(\d+) errno=(\d+)")
 SYZ_CALL_RE = re.compile(r"^(?:r\d+\s*=\s*)?([A-Za-z0-9_$]+)\(")
+PANIC_HEADERS = (
+    "Uncaught panic:",
+    "Non-resettable panic!",
+    "The panic handler panicked",
+    "Panicked in `PanicGuard`",
+    "Too many oops. The kernel panics.",
+    "Oops! ",
+)
+
+
+def normalize_kernel_loc(raw_loc: str) -> str:
+    """Strip host/container mount prefixes (`/root/asterinas/`, `/workspace/asterinas/`)
+    so identical kernel source locations hash identically across environments.
+    """
+    return ASTER_PREFIX_RE.sub("", raw_loc.strip()).lstrip("/")
 
 
 def compute_signature(panic_item: dict) -> tuple[str, str]:
     snippet = panic_item.get("snippet", "")
     loc_m = AT_LOC_RE.search(snippet)
-    loc = loc_m.group(1) if loc_m else "unknown_location"
-    lines = [ln.strip() for ln in snippet.splitlines() if ln.strip()]
-    msg = lines[1] if len(lines) > 1 else panic_item.get("header", "panic")
+    loc = normalize_kernel_loc(loc_m.group(1)) if loc_m else "unknown_location"
+
+    raw_lines = [ln.strip() for ln in snippet.splitlines() if ln.strip()]
+    msg = ""
+    for idx, ln in enumerate(raw_lines):
+        matched_hdr = next((h for h in PANIC_HEADERS if h in ln), None)
+        if matched_hdr is None:
+            continue
+        tail = ln.split(matched_hdr, 1)[1].strip()
+        if tail:
+            msg = tail
+        elif idx + 1 < len(raw_lines):
+            msg = raw_lines[idx + 1]
+        else:
+            msg = matched_hdr
+        break
+
+    if not msg:
+        # Filter out user-space trace lines (`### ...`, `@@AF ...`) if no standard header matched.
+        non_trace = [
+            ln for ln in raw_lines
+            if not ln.startswith("###") and not ln.startswith("@@AF")
+        ]
+        msg = non_trace[0] if non_trace else panic_item.get("header", "panic")
+
+    # Normalize addresses and batch-specific names so same root cause merges cleanly.
     msg_norm = HEX_RE.sub("0xADDR", msg)
+    msg_norm = re.sub(r"\bin\s+\S+-b\d+\b", "in BATCH", msg_norm)
     title = f"{panic_item.get('kind', 'panic')}: {msg_norm} @ {loc}"
-    sig_id = hashlib.sha256(f"{loc}|{msg_norm}".encode()).hexdigest()[:12]
+    sig_id = hashlib.sha256(f"{panic_item.get('kind', 'panic')}|{loc}|{msg_norm}".encode()).hexdigest()[:12]
     return sig_id, title
 
 

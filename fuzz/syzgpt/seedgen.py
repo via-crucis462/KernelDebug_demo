@@ -382,6 +382,7 @@ def main() -> int:
     ap.add_argument("--db-samples", type=int, default=60)
     ap.add_argument("--seed", type=int, default=-1, help="RNG seed (-1: fresh OS random every run)")
     ap.add_argument("--use-llm-cache", action="store_true", help="reuse cached LLM seed replies (default: fresh random generation)")
+    ap.add_argument("--replay-crashes", action="store_true", help="inject preserved panic/deadlock seeds back into valid/ mutation pool")
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--auto-fallback", action="store_true")
     args = ap.parse_args()
@@ -540,11 +541,14 @@ def main() -> int:
 
     shutil.rmtree(tmp_val, ignore_errors=True)
 
-    # Restore preserved panic & deadlock/timeout seeds into valid/ so they are
-    # always retained while all non-crashing seeds were freshly regenerated.
+    # Preserved panic & kernel-deadlock reproducers live permanently in
+    # work/preserved/ and work/triage/crashes/. Do NOT re-inject known crashing
+    # seeds into the active valid/ corpus unless --replay-crashes is requested,
+    # otherwise every new batch VM is killed early by already-known crashes.
     preserved_seeds_dir = paths.WORK / "preserved" / "seeds"
+    archived_preserved = len(list(preserved_seeds_dir.glob("*.syz"))) if preserved_seeds_dir.exists() else 0
     restored_preserved = 0
-    if preserved_seeds_dir.exists():
+    if args.replay_crashes and preserved_seeds_dir.exists():
         for pf in sorted(preserved_seeds_dir.glob("*.syz")):
             shutil.copyfile(pf, valid_dir / pf.name)
             restored_preserved += 1
@@ -554,7 +558,8 @@ def main() -> int:
     summary = {
         "mode": mode,
         "rng_seed": run_seed,
-        "preserved_anomaly_seeds": restored_preserved,
+        "preserved_anomaly_seeds": archived_preserved,
+        "replayed_in_active_corpus": restored_preserved,
         "preserved_info": preserved_info,
         "upstream_modules": [
             "SyzGPT/analyzer/corpus_analyzer.py:extract_syscalls",
@@ -579,9 +584,9 @@ def main() -> int:
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(
-        f"SyzGPT seedgen ({mode}, rng_seed={run_seed}): valid={total_valid} "
+        f"SyzGPT seedgen ({mode}, rng_seed={run_seed}): active_valid={total_valid} "
         f"(fresh_corpus={corpus_valid_cnt}, fresh_syzgpt={syzgpt_valid}/{len(targets)}, "
-        f"repaired={repaired_cnt}, preserved_panic_deadlock={restored_preserved})"
+        f"repaired={repaired_cnt}) | archived_panic_deadlock={archived_preserved}"
     )
     return 0
 

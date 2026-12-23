@@ -33,7 +33,7 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(all(r["source"] is not None for r in syscalls))
         for expected in ("listmount", "fchmodat2", "access", "umask", "ioctl$aster_fionbio"):
             self.assertIn(expected, enabled, f"{expected} missing from enabled_calls.json")
-        for forbidden in ("reboot", "pause", "exit", "exit_group"):
+        for forbidden in ("reboot", "pause", "exit", "exit_group", "rt_sigreturn"):
             self.assertNotIn(forbidden, enabled)
 
     def test_02_syzgpt_seeds_validated(self) -> None:
@@ -96,6 +96,16 @@ class PipelineTests(unittest.TestCase):
         are pruned, and default syz-aster-gen seeds vary across runs.
         """
         troot = paths.WORK / "_test_preserve"
+        # 4) Signature deduplication ignores preceding ### call=... trace lines and mount prefixes.
+        s1, _ = triage_mod.compute_signature({
+            "kind": "panic",
+            "snippet": "### call=7 errno=14\n[ 5.8] ERROR : Uncaught panic:\n\tCannot handle kernel CPU exception: GeneralProtectionFault(\n\tat /root/asterinas/ostd/src/arch/x86/trap/mod.rs:192\n",
+        })
+        s2, _ = triage_mod.compute_signature({
+            "kind": "panic",
+            "snippet": "@@AF START p00006\n### start\n[ 0.6] ERROR : Uncaught panic:\n\tCannot handle kernel CPU exception: GeneralProtectionFault(\n\tat /workspace/asterinas/ostd/src/arch/x86/trap/mod.rs:192\n",
+        })
+        self.assertEqual(s1, s2, "same kernel panic across host/container & call index must share one signature")
         shutil.rmtree(troot, ignore_errors=True)
         broot = troot / "batches"
         crashes = troot / "crashes"
@@ -134,6 +144,16 @@ class PipelineTests(unittest.TestCase):
         g1 = batch_mod.generate_batch(troot / "g1", enable_file=en, seeds_dir=None, count=2, seed=-1)
         g2 = batch_mod.generate_batch(troot / "g2", enable_file=en, seeds_dir=None, count=2, seed=-1)
         self.assertNotEqual(g1["generator"]["seed"], g2["generator"]["seed"])
+        # 4) Signature deduplication ignores preceding ### call=... trace lines and mount prefixes.
+        s1, _ = triage_mod.compute_signature({
+            "kind": "panic",
+            "snippet": "### call=7 errno=14\n[ 5.8] ERROR : Uncaught panic:\n\tCannot handle kernel CPU exception: GeneralProtectionFault(\n\tat /root/asterinas/ostd/src/arch/x86/trap/mod.rs:192\n",
+        })
+        s2, _ = triage_mod.compute_signature({
+            "kind": "panic",
+            "snippet": "@@AF START p00006\n### start\n[ 0.6] ERROR : Uncaught panic:\n\tCannot handle kernel CPU exception: GeneralProtectionFault(\n\tat /workspace/asterinas/ostd/src/arch/x86/trap/mod.rs:192\n",
+        })
+        self.assertEqual(s1, s2, "same kernel panic across host/container & call index must share one signature")
         shutil.rmtree(troot, ignore_errors=True)
 
 
