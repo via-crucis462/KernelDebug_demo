@@ -4,6 +4,8 @@
 [submodule "KernelGPT"]
 	path = KernelGPT
 	url = https://github.com/ise-uiuc/KernelGPT.git
+	ignore = dirty
 [submodule "SyzGPT"]
 	path = SyzGPT
 	url = https://github.com/QGrain/SyzGPT.git
+	ignore = dirty
