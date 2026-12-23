@@ -38,6 +38,7 @@ flowchart TB
 
 | 路径 | 说明 |
 |---|---|
+| `.devcontainer/` | VS Code / Antigravity Dev Container 配置（预装 Go 1.21、Python 依赖、Rust/QEMU 环境及 Antigravity/Codex 插件） |
 | `Makefile` / `fuzz/run.sh` | 顶层一键入口（`setup` / `extract` / `specgen` / `seedgen` / `fuzz` / `triage` / `test` / `all`） |
 | `fuzz/config.toml` | LLM 模型、批次大小、每程序调用数、超时时间与并行 QEMU 实例数配置 |
 | `fuzz/env/` | Go 1.21 自动安装、Syzkaller 工具链编译、星绽内核（`vmm-direct`）容器化编译 |
@@ -52,10 +53,11 @@ flowchart TB
 | `KernelGPT/`、`SyzGPT/`、`asterinas/` | 上游组件与星绽 OS 0.19.0 源码树 |
 | `work/` | 运行期产物（提取数据、编译规范、合法种子、测试批次、QEMU 串口日志与分类报告） |
 
-## 环境要求与 LLM 配置
+## 环境要求与 Dev Container / LLM 配置
 
-- **宿主机**：Linux `x86_64`、Docker（已存在本地镜像 `asterinas/dev:0.19.0-20261012`）、Python 3.10+、`gcc`（支持 `-static`）、`cpio`，推荐具备 `/dev/kvm`。
-- **Go 工具链**：无需预装，`make setup` 会自动下载 Go 1.21.13 到 `.deps/go/`。
+- **方式 A · 使用 Dev Container（推荐，开箱即用）**：
+  - 在 VS Code / Antigravity 中执行 **`Dev Containers: Reopen in Container`**，容器基于 `asterinas/dev:0.19.0-20261012` 自动构建（[`.devcontainer/Dockerfile`](.devcontainer/Dockerfile)），在构建阶段自动安装 **Go 1.21.13**、`bear`/`jq`/`ripgrep` 及 KernelGPT/SyzGPT 所需的 Python 依赖（`loguru`、`requests`、`openai`、`jsonschema`、`tiktoken`），自动安装 **Google Antigravity**（`google.google-antigravity`）、**Codex**（`openai.chatgpt`）、`rust-analyzer`、`golang.go`、`ms-python.python` 等插件，并在首次创建后通过 [`post-create.sh`](.devcontainer/post-create.sh) 自动编译 Syzkaller 工具链与星绽内核（容器内直接调用本地 `/usr/local/qemu/bin/qemu-system-x86_64` 与 `/dev/kvm`，无需嵌套 Docker）。
+- **方式 B · 宿主机直接运行**：Linux `x86_64`、Docker（已存在本地镜像 `asterinas/dev:0.19.0-20261012`）、Python 3.10+、`gcc`（支持 `-static`）、`cpio`，推荐具备 `/dev/kvm`；`make setup` 会自动下载 Go 1.21.13 到 `.deps/go/`。
 - **LLM 配置（可选）**：复制 `.env.example` 为 `.env` 并填入密钥（默认兼容 DeepSeek 官方 OpenAI 接口）：
 
 ```bash

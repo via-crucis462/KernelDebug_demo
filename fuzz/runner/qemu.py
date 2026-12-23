@@ -168,21 +168,26 @@ def run_qemu_initramfs(
         "-append", kcmdline,
     ]
 
+    local_qemu = Path("/usr/local/qemu/bin/qemu-system-x86_64")
+    run_local = local_qemu.is_file()
     cid_name = f"aster-fuzz-{os.getpid()}-{uuid.uuid4().hex[:10]}"
-    docker_cmd = [
-        "docker", "run", "--rm", "--name", cid_name,
-        "--network", "none",
-        *(["--device", "/dev/kvm"] if use_kvm else []),
-        "-v", f"{paths.ROOT}:{paths.ROOT}",
-        image,
-        *qemu_cmd,
-    ]
+    if run_local:
+        launch_cmd = qemu_cmd
+    else:
+        launch_cmd = [
+            "docker", "run", "--rm", "--name", cid_name,
+            "--network", "none",
+            *(["--device", "/dev/kvm"] if use_kvm else []),
+            "-v", f"{paths.ROOT}:{paths.ROOT}",
+            image,
+            *qemu_cmd,
+        ]
 
     t0 = time.monotonic()
     timed_out = False
     buf_lines: list[str] = []
     proc = subprocess.Popen(
-        docker_cmd,
+        launch_cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -217,7 +222,10 @@ def run_qemu_initramfs(
         if proc.stdout is not None:
             proc.stdout.close()
         if proc.poll() is None:
-            subprocess.run(["docker", "kill", cid_name], capture_output=True)
+            if run_local:
+                proc.terminate()
+            else:
+                subprocess.run(["docker", "kill", cid_name], capture_output=True)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

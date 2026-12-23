@@ -10,12 +10,13 @@ source "$ROOT/fuzz/env/common.sh"
 step() { printf '\n==> %s\n' "$*"; }
 
 setup_go() {
-    if [[ -x "$GO" ]] && "$GO" version | grep -q "go$GO_VERSION "; then return; fi
+    if [[ -x "$GO" ]] && "$GO" version | grep -qE "go1\.(2[1-9]|[3-9][0-9])"; then return; fi
     step "Installing Go $GO_VERSION"
     mkdir -p "$DEPS"
     local tgz="$DEPS/go.tgz"
     curl -fsSL "$GO_MIRROR/go$GO_VERSION.linux-amd64.tar.gz" -o "$tgz"
     rm -rf "$DEPS/go" && tar -C "$DEPS" -xzf "$tgz" && rm "$tgz"
+    GO="$DEPS/go/bin/go"
 }
 
 build_syzkaller() {
@@ -34,7 +35,7 @@ build_syzkaller() {
     fi
     (
         cd "$SYZ"
-        export PATH="$DEPS/go/bin:$PATH" GOFLAGS=-buildvcs=false
+        export PATH="$(dirname "$GO"):$DEPS/go/bin:$PATH" GOFLAGS=-buildvcs=false
         go build -o bin/syz-sysgen ./sys/syz-sysgen
         bin/syz-sysgen
         for t in syz-mutate syz-prog2c syz-db syz-execprog syz-aster-info syz-aster-gen; do

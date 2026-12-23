@@ -1,0 +1,51 @@
+{
+  "name": "Asterinas Fuzzing (KernelGPT + SyzGPT + Syzkaller)",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "..",
+    "options": ["--network=host"]
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "mounts": [
+    "source=/dev,target=/dev,type=bind"
+  ],
+  "privileged": true,
+  "runArgs": [
+    "--network=host"
+  ],
+  "containerEnv": {
+    "RUSTUP_TOOLCHAIN": "nightly-2026-07-21",
+    "OSDK_LOCAL_DEV": "1",
+    "VDSO_LIBRARY_DIR": "/root/linux_vdso",
+    "GOPROXY": "https://goproxy.cn,direct",
+    "http_proxy": "${localEnv:http_proxy}",
+    "https_proxy": "${localEnv:https_proxy}",
+    "HTTP_PROXY": "${localEnv:HTTP_PROXY}",
+    "HTTPS_PROXY": "${localEnv:HTTPS_PROXY}",
+    "no_proxy": "${localEnv:no_proxy}",
+    "NO_PROXY": "${localEnv:NO_PROXY}"
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "google.google-antigravity",
+        "openai.chatgpt",
+        "rust-lang.rust-analyzer",
+        "golang.go",
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-vscode.cpptools"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/bin/python3",
+        "go.goroot": "/usr/local/go",
+        "rust-analyzer.linkedProjects": [
+          "asterinas/Cargo.toml",
+          "asterinas/osdk/Cargo.toml"
+        ]
+      }
+    }
+  }
+}

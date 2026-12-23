@@ -346,7 +346,7 @@ def test_with_sysgen(stem: str, txt: str, const_txt: str) -> tuple[bool, str]:
     target_txt.write_text(txt)
     target_const.write_text(const_txt)
     env = os.environ.copy()
-    env["PATH"] = f"{paths.ROOT / '.deps/go/bin'}:{env.get('PATH', '')}"
+    env["PATH"] = f"/usr/local/go/bin:{paths.ROOT / '.deps/go/bin'}:{env.get('PATH', '')}"
     res = subprocess.run(
         [str(paths.SYZ_BIN / "syz-sysgen")],
         cwd=paths.SYZ,

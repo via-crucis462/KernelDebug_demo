@@ -78,7 +78,7 @@ static void setup_fs(void) {
     chmod("/dev/shm", 01777);
     mount("devpts", "/dev/pts", "devpts", 0, NULL);
     chmod("/dev/pts/ptmx", 0666);
-    symlink("pts/ptmx", "/dev/ptmx");
+    if (symlink("pts/ptmx", "/dev/ptmx") != 0) {}
     mount("tmpfs", "/tmp", "tmpfs", 0, NULL);
     chmod("/tmp", 01777);
 }
@@ -99,7 +99,7 @@ static void run_one(const char *name, int timeout) {
         char dir[512];
         snprintf(dir, sizeof(dir), "/tmp/%s", name);
         mkdir(dir, 0777);
-        if (chdir(dir) != 0) (void)chdir("/tmp");
+        if (chdir(dir) != 0 && chdir("/tmp") != 0) {}
         char *argv[] = {path, NULL};
         char *envp[] = {"PATH=/fuzz/bin", NULL};
         execve(path, argv, envp);
