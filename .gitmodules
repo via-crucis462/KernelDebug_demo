@@ -1,0 +1,9 @@
+[submodule "asterinas"]
+	path = asterinas
+	url = https://github.com/asterinas/asterinas.git
+[submodule "KernelGPT"]
+	path = KernelGPT
+	url = https://github.com/ise-uiuc/KernelGPT.git
+[submodule "SyzGPT"]
+	path = SyzGPT
+	url = https://github.com/QGrain/SyzGPT.git

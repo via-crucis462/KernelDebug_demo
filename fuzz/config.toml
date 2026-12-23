@@ -1,0 +1,23 @@
+# Central configuration for the Asterinas KernelGPT + SyzGPT + Syzkaller workflow.
+# Override secrets in `.env` (LLM_API_KEY, LLM_BASE_URL, LLM_MODEL).
+
+[llm]
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+auto_fallback = true   # use offline Rust/dependency synthesizers when LLM_API_KEY is unset
+max_repairs = 3
+
+[syzgpt]
+targets = 20
+db_samples = 60
+
+[fuzz]
+batches = 2            # batches per round
+batch_size = 16        # programs per batch initramfs
+calls_per_prog = 12    # max syscalls per program
+mutate_prob = 0.7      # probability of mutating a SyzGPT/corpus seed vs fresh generation
+prog_timeout_sec = 6   # per-program timeout inside guest PID 1
+vm_workers = 2         # parallel QEMU VMs
+vm_timeout_sec = 90    # wall-clock timeout per batch VM
+vm_mem = "2G"
+vm_smp = 2
