@@ -1,4 +1,4 @@
-# 星绽 OS（Asterinas）自动化内核模糊测试集成（KernelGPT + SyzGPT + Syzkaller）
+# 自动化内核模糊测试集成（KernelGPT + SyzGPT + Syzkaller）
 
 本项目将 **KernelGPT**（系统调用/驱动 `syzlang` 规范自动推断与编译修复）、**SyzGPT**（系统调用依赖感知与种子程序生成）与 **Syzkaller**（程序生成、语料变异与 C 测试程序转译）整合为面向 **星绽 OS（Asterinas v0.19.0, x86_64）** 的一键自动化内核测试与异常复现工作流。
 
@@ -127,7 +127,7 @@ make all
   - 上一轮反馈文件 `work/feedback/low_hit_syscalls.json` 与 `work/specs/summary.json`（优先挑选新规范和低命中调用）
 - **输出**（位于 `work/seeds/`）：
   - `asterinas_dependencies.json`：裁剪到星绽 245 个系统调用范围内的前置/后置依赖表
-  - `work/preserved/{seeds,tests}/`：自动归档并永久保留所有曾触发 **Panic / Oops / 死锁超时（VM 挂死或单程序超时）** 的 `.syz` 种子与 `.c` 测试
+  - `work/preserved/{seeds,tests}/`：自动归档并永久保留所有曾触发**内核 Panic / Oops 或内核死锁挂死（`SIGKILL` 无法杀掉的整机挂死 `vm_hang` / `vm_timeout`）**的 `.syz` 种子与 `.c` 测试（能被 `SIGKILL` 正常杀掉的用户态阻塞超时不计入内核死锁）
   - `raw/*.syz`：每次使用全新操作系统随机熵（`secrets.randbits`）随机抽样 `corpus_24h.db` + 随机抽取目标调用并由 DeepSeek（无旧缓存、`temperature=0.75`）全新生成的候选 `.syz` 程序
   - `valid/*.syz`：经 `syz-aster-gen -validate` 校验清洗后的全新随机种子 + 自动合并回流的 `preserved_*.syz`（Panic/死锁种子）
   - `summary.json`：本次随机种子 `rng_seed`、全新种子数、保留的 Panic/死锁种子数及有效率统计

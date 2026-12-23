@@ -91,8 +91,9 @@ class PipelineTests(unittest.TestCase):
         shutil.rmtree(test_root, ignore_errors=True)
 
     def test_04_preserve_panic_deadlock_and_prune_normal(self) -> None:
-        """Verify panic & deadlock/timeout tests are archived while normal pass
-        batches are pruned, and default syz-aster-gen seeds vary across runs.
+        """Verify only genuine kernel panics & unkillable kernel deadlocks are kept,
+        while normal pass batches (including killable user-space blocking timeouts)
+        are pruned, and default syz-aster-gen seeds vary across runs.
         """
         troot = paths.WORK / "_test_preserve"
         shutil.rmtree(troot, ignore_errors=True)
@@ -100,31 +101,32 @@ class PipelineTests(unittest.TestCase):
         crashes = troot / "crashes"
         pres = troot / "preserved"
 
-        # 1) Normal pass batch -> should be pruned.
-        b_pass = broot / "b-pass"
-        (b_pass / "src").mkdir(parents=True)
-        (b_pass / "run").mkdir(parents=True)
-        (b_pass / "src" / "p00000.syz").write_text("getpid()\n")
-        (b_pass / "run" / "run.json").write_text(json.dumps({
+        # 1) User-space blocking timeout cleanly killed by SIGKILL -> NOT a kernel deadlock, must be pruned.
+        b_user_block = broot / "b-user-block"
+        (b_user_block / "src").mkdir(parents=True)
+        (b_user_block / "run").mkdir(parents=True)
+        (b_user_block / "src" / "p00000.syz").write_text("accept(0xffffffffffffffff, 0x0, 0x0)\n")
+        (b_user_block / "run" / "run.json").write_text(json.dumps({
             "verdict": "pass", "panics": [], "unfinished": [],
-            "programs": {"p00000": {"status": "ok", "detail": "exit=0"}},
+            "programs": {"p00000": {"status": "timeout", "detail": "timeout ms=6000"}},
         }))
 
-        # 2) Deadlock / per-program timeout batch -> must be preserved.
-        b_deadlock = broot / "b-deadlock"
-        (b_deadlock / "src").mkdir(parents=True)
-        (b_deadlock / "run").mkdir(parents=True)
-        (b_deadlock / "src" / "p00001.syz").write_text("futex(&(0x7f0000000000), 0x0, 0x0, 0x0, 0x0, 0x0)\n")
-        (b_deadlock / "src" / "p00001.c").write_text("int main(void){return 0;}\n")
-        (b_deadlock / "run" / "run.json").write_text(json.dumps({
-            "verdict": "pass", "panics": [], "unfinished": [],
-            "programs": {"p00001": {"status": "timeout", "detail": "timeout ms=6000"}},
+        # 2) Unkillable kernel deadlock (VM hung, PID 1 could not reap p00001) -> MUST be preserved.
+        b_kern_deadlock = broot / "b-kern-deadlock"
+        (b_kern_deadlock / "src").mkdir(parents=True)
+        (b_kern_deadlock / "run").mkdir(parents=True)
+        (b_kern_deadlock / "src" / "p00001.syz").write_text("futex(&(0x7f0000000000), 0x0, 0x0, 0x0, 0x0, 0x0)\n")
+        (b_kern_deadlock / "src" / "p00001.c").write_text("int main(void){return 0;}\n")
+        (b_kern_deadlock / "run" / "run.json").write_text(json.dumps({
+            "verdict": "vm_hang", "panics": [], "unfinished": ["p00001"],
+            "suspect_program": "p00001",
+            "programs": {"p00001": {"status": "running", "detail": ""}},
         }))
 
         info = triage_mod.preserve_anomaly_tests(broot, crashes, pres, prune_normal_batches=True)
-        self.assertFalse(b_pass.exists(), "normal pass batch should be pruned")
-        self.assertTrue(b_deadlock.exists(), "deadlock batch must be kept")
-        self.assertIn("b-deadlock", info["kept_anomaly_batches"])
+        self.assertFalse(b_user_block.exists(), "user-space blocking timeout batch should be pruned")
+        self.assertTrue(b_kern_deadlock.exists(), "kernel deadlock batch must be kept")
+        self.assertIn("b-kern-deadlock", info["kept_anomaly_batches"])
         self.assertEqual(len(list((pres / "seeds").glob("preserved_deadlock_*.syz"))), 1)
 
         # 3) Two unseeded batch generations must choose distinct random seeds.

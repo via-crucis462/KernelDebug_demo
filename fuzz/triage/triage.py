@@ -77,18 +77,18 @@ def isolate_culprit(batch_dir: Path, candidates: list[str], scratch: Path) -> tu
         left, right = cur[:mid], cur[mid:]
         step += 1
         res_l = _run_subset_in_vm(src_dir, left, scratch / f"bisect-{step}L")
-        if res_l["verdict"] in ("panic", "oops", "vm_hang", "vm_timeout"):
+        if batch_has_anomaly(res_l):
             cur, last_hit = left, res_l
             continue
         res_r = _run_subset_in_vm(src_dir, right, scratch / f"bisect-{step}R")
-        if res_r["verdict"] in ("panic", "oops", "vm_hang", "vm_timeout"):
+        if batch_has_anomaly(res_r):
             cur, last_hit = right, res_r
             continue
         return None, None  # non-deterministic / multi-program state interaction
 
     if len(cur) == 1:
         res = _run_subset_in_vm(src_dir, cur, scratch / "verify-single")
-        if res["verdict"] in ("panic", "oops", "vm_hang", "vm_timeout"):
+        if batch_has_anomaly(res):
             return cur[0], res
         if last_hit is not None:
             return cur[0], last_hit
@@ -173,15 +173,20 @@ def collect_call_coverage(batch_dirs: list[Path]) -> tuple[Counter[str], Counter
 
 
 def batch_has_anomaly(run: dict) -> bool:
-    """Return True if a batch triggered any kernel panic, oops, VM hang/timeout,
-    or per-program deadlock/timeout.
+    """Return True only for genuine kernel-level anomalies:
+      - Kernel panic or oops (`verdict in ("panic", "oops")` or `panics` non-empty)
+      - Kernel deadlock / unkillable hang (`verdict in ("vm_hang", "vm_timeout")` or
+        `unfinished` non-empty, meaning guest PID 1 could not SIGKILL + waitpid the
+        stuck kernel task before VM timeout).
+    User-space blocking syscalls (`status == "timeout"`) that guest PID 1 cleanly
+    killed with SIGKILL and reaped are normal POSIX blocking, NOT kernel deadlocks.
     """
     if run.get("verdict") in ("panic", "oops", "vm_hang", "vm_timeout"):
         return True
     if run.get("panics") or run.get("unfinished"):
         return True
     for info in (run.get("programs") or {}).values():
-        if info.get("status") in ("crash", "timeout", "running"):
+        if info.get("status") in ("crash", "running"):
             return True
     return False
 
@@ -247,11 +252,12 @@ def preserve_anomaly_tests(
                 if ev.get("program"):
                     suspects.add(ev["program"])
             for pname, pinfo in (run.get("programs") or {}).items():
-                if pinfo.get("status") in ("crash", "timeout", "running"):
+                if pinfo.get("status") in ("crash", "running"):
                     suspects.add(pname)
 
+            is_kernel_deadlock = run.get("verdict") in ("vm_hang", "vm_timeout") or bool(run.get("unfinished"))
             for prog in sorted(suspects):
-                kind = "deadlock" if (run.get("programs", {}).get(prog, {}).get("status") == "timeout" or run.get("verdict") in ("vm_hang", "vm_timeout")) else "panic"
+                kind = "deadlock" if is_kernel_deadlock and not run.get("panics") else "panic"
                 syz_src = bdir / "src" / f"{prog}.syz"
                 c_src = bdir / "src" / f"{prog}.c"
                 if syz_src.exists():
@@ -296,27 +302,16 @@ def triage_batches(
         total_programs += len(run.get("programs", {}))
 
         events = list(run.get("panics", []))
-        if not events and verdict in ("vm_hang", "vm_timeout"):
-            suspect = run.get("suspect_program")
+        if not events and (verdict in ("vm_hang", "vm_timeout") or run.get("unfinished")):
+            suspect = run.get("suspect_program") or ((run.get("unfinished") or [None])[0])
             events = [{
-                "kind": "deadlock_hang",
+                "kind": "kernel_deadlock",
                 "marker": verdict,
                 "line": 0,
                 "program": suspect,
-                "header": f"{verdict} while running {suspect}",
-                "snippet": f"{verdict} in {bdir.name} (suspect={suspect})",
+                "header": f"kernel deadlock/hang ({verdict}) while running {suspect}",
+                "snippet": f"{verdict} (unkillable by SIGKILL) in {bdir.name} (suspect={suspect})",
             }]
-        # Also capture per-program deadlocks/timeouts killed by guest PID 1.
-        for pname, pinfo in (run.get("programs") or {}).items():
-            if pinfo.get("status") == "timeout":
-                events.append({
-                    "kind": "deadlock_timeout",
-                    "marker": "timeout",
-                    "line": 0,
-                    "program": pname,
-                    "header": f"program deadlock/timeout in {pname} ({pinfo.get('detail', '')})",
-                    "snippet": f"@@AF END {pname} {pinfo.get('detail', 'timeout')} in batch {bdir.name}",
-                })
 
         for ev in events:
             sig_id, title = compute_signature(ev)
@@ -328,19 +323,25 @@ def triage_batches(
             entry_dir = crashes_dir / sig_id
             entry_dir.mkdir(parents=True, exist_ok=True)
             culprit = ev.get("program") or run.get("suspect_program")
-            reproduced = (entry_dir / "repro.c").exists() or (entry_dir / "repro.syz").exists()
+            # Always archive the suspect program's .c / .syz into entry_dir upfront
+            # so every crash/deadlock folder is self-contained even before/without isolation.
+            if culprit:
+                for ext in (".c", ".syz"):
+                    src_f = bdir / "src" / f"{culprit}{ext}"
+                    dst_f = entry_dir / f"repro{ext}"
+                    if src_f.exists() and not dst_f.exists():
+                        shutil.copyfile(src_f, dst_f)
+
+            already_verified = (entry_dir / "repro_serial.log").exists()
+            reproduced = already_verified
             minimized_path: str | None = (
                 str(entry_dir / "repro.min.syz") if (entry_dir / "repro.min.syz").exists() else None
             )
 
-            # Reuse already-archived standalone reproducers instead of re-running QEMU minimization.
-            if verify_repro and not reproduced:
+            # Reuse already-verified standalone reproducers instead of re-running QEMU.
+            if verify_repro and not already_verified:
                 batch_progs = json.loads((bdir / "batch.json").read_text()).get("programs", [])
-                if culprit:
-                    candidates = [culprit]
-                else:
-                    # Programs up to the first non-finished one.
-                    candidates = batch_progs
+                candidates = [culprit] if culprit else batch_progs
                 iso_prog, iso_res = isolate_culprit(bdir, candidates, entry_dir / "_work")
                 if iso_prog and iso_res:
                     culprit = iso_prog
@@ -352,13 +353,14 @@ def triage_batches(
                     (entry_dir / "repro_serial.log").write_text(
                         Path(iso_res["serial_log"]).read_text(errors="replace")
                     )
-                    if minimize and (entry_dir / "repro.syz").exists():
+                    # Only delta-minimize fast panics/oopses (deadlock timeouts take 6s per line).
+                    if minimize and ev.get("kind") in ("panic", "oops") and (entry_dir / "repro.syz").exists():
                         min_p = minimize_syz_program(entry_dir / "repro.syz", entry_dir / "_min")
                         if min_p:
                             shutil.copyfile(min_p, entry_dir / "repro.min.syz")
                             minimized_path = str(entry_dir / "repro.min.syz")
-                shutil.rmtree(entry_dir / "_work", ignore_errors=True)
-                shutil.rmtree(entry_dir / "_min", ignore_errors=True)
+                paths.force_rmtree(entry_dir / "_work")
+                paths.force_rmtree(entry_dir / "_min")
 
             (entry_dir / "snippet.txt").write_text(ev.get("snippet", ""))
             dedup[sig_id] = {
