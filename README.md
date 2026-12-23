@@ -2,37 +2,14 @@
 
 本项目将 **KernelGPT**（系统调用/驱动 `syzlang` 规范自动推断与编译修复）、**SyzGPT**（系统调用依赖感知与种子程序生成）与 **Syzkaller**（程序生成、语料变异与 C 测试程序转译）整合为面向 **星绽 OS（Asterinas v0.19.0, x86_64）** 的一键自动化内核测试与异常复现工作流。
 
-## 架构设计
+## 简单介绍
+1. 本项目导入了KernelGPT ， SyzGPT，和Syzkaller。
+2. 本项目的fuzz/下的代码 引用了上述模块。同时为星绽OS做了支持
+3. Syzkaller用于输出测试代码，目录在work/batches/xxx/src/*.c
+4. Syzkaller的输入为系统调用的flag，以及系统调用之间的依赖关系（是一种.syz语言），目录位置详见下文
+5. kernelGPT用于生成系统调用以及其flag，通过大模型完善这些系统调用与flag。
+6. SyzGPT用于生成系统调用之间的依赖关系（有效减少无效测试）
 
-由于星绽当前尚未提供 Linux `kcov` 覆盖率接口及客机 `sshd` 服务，标准 `syz-manager` 的“SSH + 覆盖率反馈”模式无法直接挂载。本工作流采用**静态规范推断 + 依赖引导种子合成 + Syzkaller 变异批处理 initramfs + KVM/QEMU 串口监控与二分最小化复现**的闭环流水线：
-
-```mermaid
-flowchart TB
-  subgraph UP["上游仓库（直接调用 / import）"]
-    AST["asterinas v0.19.0<br/>arch/x86.rs · syscall/*.rs · ioc!(...)"]
-    KGPT["KernelGPT<br/>spec-gen/{repair_spec,output_spec}.py<br/>step-repair-struct.txt"]
-    SGPT["SyzGPT<br/>generator/{program_retrieval,prompts,utils}.py<br/>analyzer/corpus_analyzer.py · corpus_24h.db"]
-    SYZK["KernelGPT/syzkaller<br/>syz-sysgen · prog · pkg/csource"]
-  end
-
-  subgraph PIPE["fuzz/ 自动化漏洞挖掘闭环流水线"]
-    P1["① syscalls.py<br/>245 个系统调用提取与对齐"]
-    P2["② specgen.py<br/>Rust→syzlang 生成 + 行级自动修复"]
-    P3["③ setup.sh syzkaller<br/>syz-sysgen 重编译 (4070+ 变体)"]
-    P4["④ seedgen.py<br/>GEN_WITH_DEPS 多层依赖检索 + 种子修复"]
-    P5["⑤ syz-aster-gen + batch.py<br/>加权变异 · C 转译 · initramfs.cpio"]
-    P6["⑥ init.c + qemu.py<br/>多台 KVM/QEMU 并行执行与串口监控"]
-    P7["⑦ triage.py<br/>签名去重 · 二分单程序定位 · 最小化报告"]
-  end
-
-  AST --> P1 --> P2
-  KGPT --> P2 --> P3
-  SYZK --> P3 --> P4
-  SGPT --> P4 --> P5
-  SYZK --> P5 --> P6 --> P7
-  P7 -- "failed_specs.json" --> P2
-  P7 -- "low_hit_syscalls.json" --> P4
-```
 
 ## 目录结构
 
