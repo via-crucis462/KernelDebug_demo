@@ -164,7 +164,8 @@ func generate(target *prog.Target, enabled map[*prog.Syscall]bool) {
 	for _, s := range readSeeds() {
 		if p, _, err := clean(target, enabled, s.data); err == nil {
 			corpus = append(corpus, p)
-			if strings.HasPrefix(filepath.Base(s.path), "syzgpt_") {
+			base := filepath.Base(s.path)
+			if strings.HasPrefix(base, "syzgpt_") || strings.HasPrefix(base, "preserved_") {
 				syzgptSeeds = append(syzgptSeeds, p)
 			}
 		}

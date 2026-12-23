@@ -16,6 +16,7 @@ import argparse
 import json
 import random
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import paths  # noqa: E402
-from common.llm import LLMClient  # noqa: E402
+from common.llm import LLMClient, LLMConfig  # noqa: E402
+from triage import triage as triage_mod  # noqa: E402
 
 
 def _import_native_syzgpt():
@@ -334,32 +336,40 @@ def choose_targets(
     specs_summary: Path,
     low_hit_file: Path,
     limit: int,
+    rng: random.Random,
 ) -> list[str]:
+    """Randomly sample a fresh diverse mix of target syscalls on every run:
+    ~1/3 from KernelGPT / focus calls, ~1/3 from low-hit feedback calls, and
+    ~1/3 uniformly sampled across Asterinas's enabled syscalls.
+    """
     enabled_set = set(enabled_calls)
-    ordered: list[str] = []
+    selected: list[str] = []
 
-    def add(call: str) -> None:
-        if call in enabled_set and call not in ordered:
-            ordered.append(call)
+    def add_sample(pool: list[str], k: int) -> None:
+        cands = [c for c in dict.fromkeys(pool) if c in enabled_set and c not in selected]
+        rng.shuffle(cands)
+        selected.extend(cands[:k])
 
-    # Mix KernelGPT newly-added calls, default Asterinas focus calls, and Phase 7 feedback calls.
-    for c in DEFAULT_FOCUS_TARGETS[:8]:
-        add(c)
+    kgpt_and_focus = list(DEFAULT_FOCUS_TARGETS)
     if specs_summary.exists():
         for item in json.loads(specs_summary.read_text()).get("accepted", []):
-            for c in item.get("calls", [])[:3]:
-                add(c)
+            kgpt_and_focus.extend(item.get("calls", []))
+
+    feedback_pool: list[str] = []
     if low_hit_file.exists():
-        for c in json.loads(low_hit_file.read_text())[:10]:
-            add(c)
-    for c in DEFAULT_FOCUS_TARGETS:
-        add(c)
-    for c in enabled_calls:
-        if len(ordered) >= limit:
-            break
-        if "$" not in c:
-            add(c)
-    return ordered[:limit]
+        feedback_pool.extend(json.loads(low_hit_file.read_text()))
+
+    base_calls = [c for c in enabled_calls if "$" not in c or c.startswith("ioctl$aster_")]
+
+    q1 = max(1, limit // 3)
+    q2 = max(1, limit // 3)
+    add_sample(kgpt_and_focus, q1)
+    add_sample(feedback_pool, q2)
+    add_sample(base_calls, max(0, limit - len(selected)))
+    if len(selected) < limit:
+        add_sample(enabled_calls, limit - len(selected))
+    rng.shuffle(selected)
+    return selected[:limit]
 
 
 def main() -> int:
@@ -370,9 +380,23 @@ def main() -> int:
     ap.add_argument("--shot", type=int, default=3, help="few-shot count for SyzGPT GEN_WITH_DEPS")
     ap.add_argument("--max-repairs", type=int, default=2, help="SyzGPT SYS_PROMPT_SYZ_REPAIR_SIMP retries")
     ap.add_argument("--db-samples", type=int, default=60)
+    ap.add_argument("--seed", type=int, default=-1, help="RNG seed (-1: fresh OS random every run)")
+    ap.add_argument("--use-llm-cache", action="store_true", help="reuse cached LLM seed replies (default: fresh random generation)")
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--auto-fallback", action="store_true")
     args = ap.parse_args()
+
+    run_seed = args.seed if args.seed >= 0 else secrets.randbits(31)
+    random.seed(run_seed)
+    rng = random.Random(run_seed)
+
+    # 0) Archive all panic & deadlock/timeout tests BEFORE wiping previous normal seeds.
+    preserved_info = triage_mod.preserve_anomaly_tests(
+        paths.WORK / "batches",
+        paths.WORK / "triage" / "crashes",
+        paths.WORK / "preserved",
+        prune_normal_batches=False,
+    )
 
     syzgpt_corpus, _syzgpt_retrieval, syzgpt_prompts, syzgpt_utils = _import_native_syzgpt()
 
@@ -383,9 +407,12 @@ def main() -> int:
     raw_dir = args.out / "raw"
     valid_dir = args.out / "valid"
     query_dir = args.out / "query_prompts"
+    cache_dir = args.out / "llm_cache"
     for d in (raw_dir, valid_dir, query_dir):
-        shutil.rmtree(d, ignore_errors=True)
+        paths.force_rmtree(d)
         d.mkdir(parents=True, exist_ok=True)
+    if not args.use_llm_cache:
+        paths.force_rmtree(cache_dir)
 
     call_depend, syz_depend, builtin_syscalls = prepare_syzgpt_dependency_tables(
         syscalls_file, enabled_calls
@@ -398,6 +425,7 @@ def main() -> int:
         valid_dir,
         enabled_file,
         max_db_samples=args.db_samples,
+        seed=run_seed,
     )
     corpus_valid_cnt = len(list(valid_dir.glob("*.syz")))
     indexed_calls = sorted(reverse_index.keys())
@@ -407,9 +435,13 @@ def main() -> int:
         specs_summary=paths.WORK / "specs" / "summary.json",
         low_hit_file=paths.WORK / "feedback" / "low_hit_syscalls.json",
         limit=args.targets,
+        rng=rng,
     )
 
-    client = LLMClient(cache_dir=args.out / "llm_cache")
+    llm_cfg = LLMConfig.from_env()
+    if not args.use_llm_cache:
+        llm_cfg.temperature = 0.75
+    client = LLMClient(cfg=llm_cfg, cache_dir=cache_dir if args.use_llm_cache else None)
     use_mock = args.mock or (args.auto_fallback and not client.has_key)
     mode = "mock-dependency-templates" if use_mock else f"native-syzgpt:{client.cfg.model}"
     syz_defs = load_syzlang_definitions()
@@ -455,33 +487,47 @@ def main() -> int:
         messages = [*msg_with_hist, {"role": "user", "content": query + aster_note}]
         print(f"[SyzGPT:GEN_WITH_DEPS] ({idx + 1}/{len(targets)}) `{target}` ...", flush=True)
 
-        reply = syzgpt_utils.replace_unprintables(client.chat_messages(messages))
-        cand = syzgpt_utils.extract_program_content(reply).strip() + "\n"
-        (query_dir / f"{idx:04d}_{target.replace('$', '_')}.prompt.txt").write_text(
-            f"{legacy_query}\n--- RESPONSE ---\n{reply}\n"
-        )
-
-        ok, cleaned, err = validate_single_seed(cand, target, enabled_file, tmp_val)
-        attempts = 1
-
-        # 2) Iterative repair via upstream SyzGPT's SYS_PROMPT_SYZ_REPAIR_SIMP!
-        while not ok and attempts <= args.max_repairs:
-            attempts += 1
-            repair_user = (
-                f"Target syscall: `{target}` (synopsis: `{def_line}`).\n"
-                f"Invalid Syz program:\n```syz\n{cand}```\n"
-                f"Syzkaller deserializer / Asterinas whitelist error: {err}\n"
-                f"Repair the program so it parses cleanly and invokes `{target}`. "
-                f"Output ONLY the repaired Syz program."
+        try:
+            reply = syzgpt_utils.replace_unprintables(
+                client.chat_messages(messages, use_cache=args.use_llm_cache)
             )
-            rep_reply = syzgpt_utils.replace_unprintables(
-                client.chat(syzgpt_prompts.SYS_PROMPT_SYZ_REPAIR_SIMP, repair_user, use_cache=False)
+            cand = syzgpt_utils.extract_program_content(reply).strip() + "\n"
+            (query_dir / f"{idx:04d}_{target.replace('$', '_')}.prompt.txt").write_text(
+                f"{legacy_query}\n--- RESPONSE ---\n{reply}\n"
             )
-            cand = syzgpt_utils.extract_program_content(rep_reply).strip() + "\n"
             ok, cleaned, err = validate_single_seed(cand, target, enabled_file, tmp_val)
-            if ok:
-                repaired_cnt += 1
-                print(f"  -> repaired `{target}` on attempt {attempts}", flush=True)
+            attempts = 1
+
+            # 2) Iterative repair via upstream SyzGPT's SYS_PROMPT_SYZ_REPAIR_SIMP!
+            while not ok and attempts <= args.max_repairs:
+                attempts += 1
+                repair_user = (
+                    f"Target syscall: `{target}` (synopsis: `{def_line}`).\n"
+                    f"Invalid Syz program:\n```syz\n{cand}```\n"
+                    f"Syzkaller deserializer / Asterinas whitelist error: {err}\n"
+                    f"Repair the program so it parses cleanly and invokes `{target}`. "
+                    f"Output ONLY the repaired Syz program."
+                )
+                rep_reply = syzgpt_utils.replace_unprintables(
+                    client.chat(syzgpt_prompts.SYS_PROMPT_SYZ_REPAIR_SIMP, repair_user, use_cache=False)
+                )
+                cand = syzgpt_utils.extract_program_content(rep_reply).strip() + "\n"
+                ok, cleaned, err = validate_single_seed(cand, target, enabled_file, tmp_val)
+                if ok:
+                    repaired_cnt += 1
+                    print(f"  -> repaired `{target}` on attempt {attempts}", flush=True)
+        except Exception as exc:
+            if not args.auto_fallback:
+                raise
+            print(f"  -> LLM unavailable ({str(exc).splitlines()[0][:110]}); switching to offline synthesis", flush=True)
+            use_mock = True
+            mode = "mock-dependency-templates (fallback)"
+            cand = offline_dependency_seed(target, call_depend)
+            ok, cleaned, err = validate_single_seed(cand, target, enabled_file, tmp_val)
+            if not ok and cleaned:
+                ok = True
+            cleaned = cleaned or cand
+            attempts = 1
 
         raw_name = f"syzgpt_{idx:04d}_{target.replace('$', '_')}.syz"
         (raw_dir / raw_name).write_text(cand)
@@ -494,10 +540,22 @@ def main() -> int:
 
     shutil.rmtree(tmp_val, ignore_errors=True)
 
+    # Restore preserved panic & deadlock/timeout seeds into valid/ so they are
+    # always retained while all non-crashing seeds were freshly regenerated.
+    preserved_seeds_dir = paths.WORK / "preserved" / "seeds"
+    restored_preserved = 0
+    if preserved_seeds_dir.exists():
+        for pf in sorted(preserved_seeds_dir.glob("*.syz")):
+            shutil.copyfile(pf, valid_dir / pf.name)
+            restored_preserved += 1
+
     total_candidates = harvested_cnt + len(targets)
-    total_valid = corpus_valid_cnt + syzgpt_valid
+    total_valid = corpus_valid_cnt + syzgpt_valid + restored_preserved
     summary = {
         "mode": mode,
+        "rng_seed": run_seed,
+        "preserved_anomaly_seeds": restored_preserved,
+        "preserved_info": preserved_info,
         "upstream_modules": [
             "SyzGPT/analyzer/corpus_analyzer.py:extract_syscalls",
             "SyzGPT/generator/program_retrieval.py:retrieve_progs_with_deps",
@@ -521,9 +579,9 @@ def main() -> int:
     }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(
-        f"SyzGPT seedgen ({mode}): valid={total_valid}/{total_candidates} "
-        f"(syzgpt={syzgpt_valid}/{len(targets)}, repaired={repaired_cnt}, "
-        f"syzgpt_rate={summary['syzgpt_valid_rate']:.1%})"
+        f"SyzGPT seedgen ({mode}, rng_seed={run_seed}): valid={total_valid} "
+        f"(fresh_corpus={corpus_valid_cnt}, fresh_syzgpt={syzgpt_valid}/{len(targets)}, "
+        f"repaired={repaired_cnt}, preserved_panic_deadlock={restored_preserved})"
     )
     return 0
 

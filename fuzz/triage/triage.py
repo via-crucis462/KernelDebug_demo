@@ -172,6 +172,105 @@ def collect_call_coverage(batch_dirs: list[Path]) -> tuple[Counter[str], Counter
     return attempted, succeeded
 
 
+def batch_has_anomaly(run: dict) -> bool:
+    """Return True if a batch triggered any kernel panic, oops, VM hang/timeout,
+    or per-program deadlock/timeout.
+    """
+    if run.get("verdict") in ("panic", "oops", "vm_hang", "vm_timeout"):
+        return True
+    if run.get("panics") or run.get("unfinished"):
+        return True
+    for info in (run.get("programs") or {}).values():
+        if info.get("status") in ("crash", "timeout", "running"):
+            return True
+    return False
+
+
+def preserve_anomaly_tests(
+    batches_root: Path,
+    crashes_dir: Path,
+    preserved_dir: Path,
+    *,
+    prune_normal_batches: bool = False,
+) -> dict:
+    """Archive every `.syz` / `.c` test that caused a panic, oops, VM hang, or
+    per-program deadlock/timeout into `preserved_dir`, and optionally delete
+    normal pass-only batch directories.
+    """
+    seeds_out = preserved_dir / "seeds"
+    tests_out = preserved_dir / "tests"
+    seeds_out.mkdir(parents=True, exist_ok=True)
+    tests_out.mkdir(parents=True, exist_ok=True)
+
+    preserved_names: set[str] = set()
+    kept_batches: list[str] = []
+    pruned_batches: list[str] = []
+
+    # 1) Preserve confirmed/minimized crash & hang reproducers from work/triage/crashes/*.
+    if crashes_dir.exists():
+        for sig_dir in sorted(crashes_dir.iterdir()):
+            if not sig_dir.is_dir():
+                continue
+            sig = sig_dir.name
+            for fname, tag in (("repro.min.syz", "min"), ("repro.syz", "full")):
+                f = sig_dir / fname
+                if f.exists():
+                    dst_name = f"preserved_crash_{sig}_{tag}.syz"
+                    shutil.copyfile(f, seeds_out / dst_name)
+                    preserved_names.add(dst_name)
+            rc = sig_dir / "repro.c"
+            if rc.exists():
+                shutil.copyfile(rc, tests_out / f"crash_{sig}.c")
+
+    # 2) Scan batch directories for panic / oops / VM hang / program deadlock-timeout.
+    if batches_root.exists():
+        for bdir in sorted(batches_root.iterdir()):
+            if not bdir.is_dir():
+                continue
+            run_file = bdir / "run" / "run.json"
+            if not run_file.exists():
+                continue
+            run = json.loads(run_file.read_text())
+            if not batch_has_anomaly(run):
+                if prune_normal_batches:
+                    paths.force_rmtree(bdir)
+                    pruned_batches.append(bdir.name)
+                continue
+
+            kept_batches.append(bdir.name)
+            suspects: set[str] = set()
+            if run.get("suspect_program"):
+                suspects.add(run["suspect_program"])
+            for p in run.get("unfinished") or []:
+                suspects.add(p)
+            for ev in run.get("panics") or []:
+                if ev.get("program"):
+                    suspects.add(ev["program"])
+            for pname, pinfo in (run.get("programs") or {}).items():
+                if pinfo.get("status") in ("crash", "timeout", "running"):
+                    suspects.add(pname)
+
+            for prog in sorted(suspects):
+                kind = "deadlock" if (run.get("programs", {}).get(prog, {}).get("status") == "timeout" or run.get("verdict") in ("vm_hang", "vm_timeout")) else "panic"
+                syz_src = bdir / "src" / f"{prog}.syz"
+                c_src = bdir / "src" / f"{prog}.c"
+                if syz_src.exists():
+                    digest = hashlib.sha256(syz_src.read_bytes()).hexdigest()[:10]
+                    dst_name = f"preserved_{kind}_{digest}.syz"
+                    shutil.copyfile(syz_src, seeds_out / dst_name)
+                    preserved_names.add(dst_name)
+                if c_src.exists():
+                    digest_c = hashlib.sha256(c_src.read_bytes()).hexdigest()[:10]
+                    shutil.copyfile(c_src, tests_out / f"{kind}_{bdir.name}_{prog}_{digest_c}.c")
+
+    total_preserved_seeds = len(list(seeds_out.glob("*.syz")))
+    return {
+        "preserved_seeds": total_preserved_seeds,
+        "kept_anomaly_batches": kept_batches,
+        "pruned_normal_batches": pruned_batches,
+    }
+
+
 def triage_batches(
     batch_dirs: list[Path],
     out_dir: Path,
@@ -200,13 +299,24 @@ def triage_batches(
         if not events and verdict in ("vm_hang", "vm_timeout"):
             suspect = run.get("suspect_program")
             events = [{
-                "kind": verdict,
+                "kind": "deadlock_hang",
                 "marker": verdict,
                 "line": 0,
                 "program": suspect,
                 "header": f"{verdict} while running {suspect}",
                 "snippet": f"{verdict} in {bdir.name} (suspect={suspect})",
             }]
+        # Also capture per-program deadlocks/timeouts killed by guest PID 1.
+        for pname, pinfo in (run.get("programs") or {}).items():
+            if pinfo.get("status") == "timeout":
+                events.append({
+                    "kind": "deadlock_timeout",
+                    "marker": "timeout",
+                    "line": 0,
+                    "program": pname,
+                    "header": f"program deadlock/timeout in {pname} ({pinfo.get('detail', '')})",
+                    "snippet": f"@@AF END {pname} {pinfo.get('detail', 'timeout')} in batch {bdir.name}",
+                })
 
         for ev in events:
             sig_id, title = compute_signature(ev)
@@ -218,10 +328,13 @@ def triage_batches(
             entry_dir = crashes_dir / sig_id
             entry_dir.mkdir(parents=True, exist_ok=True)
             culprit = ev.get("program") or run.get("suspect_program")
-            reproduced = False
-            minimized_path: str | None = None
+            reproduced = (entry_dir / "repro.c").exists() or (entry_dir / "repro.syz").exists()
+            minimized_path: str | None = (
+                str(entry_dir / "repro.min.syz") if (entry_dir / "repro.min.syz").exists() else None
+            )
 
-            if verify_repro:
+            # Reuse already-archived standalone reproducers instead of re-running QEMU minimization.
+            if verify_repro and not reproduced:
                 batch_progs = json.loads((bdir / "batch.json").read_text()).get("programs", [])
                 if culprit:
                     candidates = [culprit]

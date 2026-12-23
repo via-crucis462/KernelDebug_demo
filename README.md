@@ -127,9 +127,10 @@ make all
   - 上一轮反馈文件 `work/feedback/low_hit_syscalls.json` 与 `work/specs/summary.json`（优先挑选新规范和低命中调用）
 - **输出**（位于 `work/seeds/`）：
   - `asterinas_dependencies.json`：裁剪到星绽 245 个系统调用范围内的前置/后置依赖表
-  - `raw/*.syz`：解包语料 + DeepSeek 生成的原始候选 `.syz` 程序
-  - `valid/*.syz`：经 `syz-aster-gen -validate` 反序列化校验、并自动删掉非星绽调用后的纯净合法种子
-  - `summary.json`：候选总数、合法种子数及有效率统计
+  - `work/preserved/{seeds,tests}/`：自动归档并永久保留所有曾触发 **Panic / Oops / 死锁超时（VM 挂死或单程序超时）** 的 `.syz` 种子与 `.c` 测试
+  - `raw/*.syz`：每次使用全新操作系统随机熵（`secrets.randbits`）随机抽样 `corpus_24h.db` + 随机抽取目标调用并由 DeepSeek（无旧缓存、`temperature=0.75`）全新生成的候选 `.syz` 程序
+  - `valid/*.syz`：经 `syz-aster-gen -validate` 校验清洗后的全新随机种子 + 自动合并回流的 `preserved_*.syz`（Panic/死锁种子）
+  - `summary.json`：本次随机种子 `rng_seed`、全新种子数、保留的 Panic/死锁种子数及有效率统计
 
 ### 4. 程序生成、变异与镜像打包模块：[`fuzz/tools/syz-aster-gen/main.go`](fuzz/tools/syz-aster-gen/main.go) + [`fuzz/runner/batch.py`](fuzz/runner/batch.py)
 - **输入**：

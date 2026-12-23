@@ -90,6 +90,50 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(rep["findings"][0]["reproduced_standalone"])
         shutil.rmtree(test_root, ignore_errors=True)
 
+    def test_04_preserve_panic_deadlock_and_prune_normal(self) -> None:
+        """Verify panic & deadlock/timeout tests are archived while normal pass
+        batches are pruned, and default syz-aster-gen seeds vary across runs.
+        """
+        troot = paths.WORK / "_test_preserve"
+        shutil.rmtree(troot, ignore_errors=True)
+        broot = troot / "batches"
+        crashes = troot / "crashes"
+        pres = troot / "preserved"
+
+        # 1) Normal pass batch -> should be pruned.
+        b_pass = broot / "b-pass"
+        (b_pass / "src").mkdir(parents=True)
+        (b_pass / "run").mkdir(parents=True)
+        (b_pass / "src" / "p00000.syz").write_text("getpid()\n")
+        (b_pass / "run" / "run.json").write_text(json.dumps({
+            "verdict": "pass", "panics": [], "unfinished": [],
+            "programs": {"p00000": {"status": "ok", "detail": "exit=0"}},
+        }))
+
+        # 2) Deadlock / per-program timeout batch -> must be preserved.
+        b_deadlock = broot / "b-deadlock"
+        (b_deadlock / "src").mkdir(parents=True)
+        (b_deadlock / "run").mkdir(parents=True)
+        (b_deadlock / "src" / "p00001.syz").write_text("futex(&(0x7f0000000000), 0x0, 0x0, 0x0, 0x0, 0x0)\n")
+        (b_deadlock / "src" / "p00001.c").write_text("int main(void){return 0;}\n")
+        (b_deadlock / "run" / "run.json").write_text(json.dumps({
+            "verdict": "pass", "panics": [], "unfinished": [],
+            "programs": {"p00001": {"status": "timeout", "detail": "timeout ms=6000"}},
+        }))
+
+        info = triage_mod.preserve_anomaly_tests(broot, crashes, pres, prune_normal_batches=True)
+        self.assertFalse(b_pass.exists(), "normal pass batch should be pruned")
+        self.assertTrue(b_deadlock.exists(), "deadlock batch must be kept")
+        self.assertIn("b-deadlock", info["kept_anomaly_batches"])
+        self.assertEqual(len(list((pres / "seeds").glob("preserved_deadlock_*.syz"))), 1)
+
+        # 3) Two unseeded batch generations must choose distinct random seeds.
+        en = paths.WORK / "extract" / "enabled_calls.json"
+        g1 = batch_mod.generate_batch(troot / "g1", enable_file=en, seeds_dir=None, count=2, seed=-1)
+        g2 = batch_mod.generate_batch(troot / "g2", enable_file=en, seeds_dir=None, count=2, seed=-1)
+        self.assertNotEqual(g1["generator"]["seed"], g2["generator"]["seed"])
+        shutil.rmtree(troot, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

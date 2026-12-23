@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -57,7 +58,8 @@ def main() -> int:
     ap.add_argument("--vm-timeout", type=int, default=int(cfg.get("vm_timeout_sec", 90)))
     ap.add_argument("--mem", default=str(cfg.get("vm_mem", "2G")))
     ap.add_argument("--smp", type=int, default=int(cfg.get("vm_smp", 2)))
-    ap.add_argument("--seed", type=int, default=100)
+    ap.add_argument("--seed", type=int, default=-1, help="PRNG base seed (-1: fresh OS random every run)")
+    ap.add_argument("--prune-normal", action="store_true", help="keep only panic/deadlock batches & tests, delete previous pass-only batches")
     ap.add_argument("--tag", default=time.strftime("run-%Y%m%d-%H%M%S"))
     args = ap.parse_args()
 
@@ -65,6 +67,22 @@ def main() -> int:
     seeds_dir = paths.WORK / "seeds" / "valid"
     batches_root = paths.WORK / "batches"
     batches_root.mkdir(parents=True, exist_ok=True)
+
+    if args.prune_normal:
+        pinfo = triage_mod.preserve_anomaly_tests(
+            batches_root,
+            paths.WORK / "triage" / "crashes",
+            paths.WORK / "preserved",
+            prune_normal_batches=True,
+        )
+        print(
+            f"[preserve] kept_anomaly_batches={len(pinfo['kept_anomaly_batches'])} "
+            f"preserved_seeds={pinfo['preserved_seeds']} "
+            f"pruned_pass_batches={len(pinfo['pruned_normal_batches'])}"
+        )
+
+    base_seed = args.seed if args.seed >= 0 else secrets.randbits(31)
+    print(f"[rng] batch generation base_seed={base_seed}")
 
     batch_dirs: list[Path] = []
     compile_jobs = max(2, (os.cpu_count() or 4) // max(1, args.batches))
@@ -76,7 +94,7 @@ def main() -> int:
             seeds_dir=seeds_dir if seeds_dir.exists() else None,
             count=args.batch_size,
             calls_len=args.len,
-            seed=args.seed + i,
+            seed=base_seed + i,
             mutate_prob=args.mutate,
             prog_timeout=args.prog_timeout,
             jobs=compile_jobs,
@@ -105,6 +123,14 @@ def main() -> int:
 
     all_ran = sorted(p for p in batches_root.iterdir() if (p / "run" / "run.json").exists())
     rep = triage_mod.triage_batches(all_ran, paths.WORK / "triage")
+    # Archive any newly discovered panic / deadlock tests into work/preserved/
+    # and prune normal pass-only batches when --prune-normal is active.
+    triage_mod.preserve_anomaly_tests(
+        batches_root,
+        paths.WORK / "triage" / "crashes",
+        paths.WORK / "preserved",
+        prune_normal_batches=args.prune_normal,
+    )
     print(
         f"[triage] progs={rep['programs_executed']} calls={rep['total_syscall_invocations']} "
         f"errno0_distinct={rep['distinct_syscalls_succeeded']} findings={rep['unique_findings']} "

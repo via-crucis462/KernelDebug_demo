@@ -44,7 +44,7 @@ case "$cmd" in
         python3 "$ROOT/fuzz/extract/syscalls.py"
         python3 "$ROOT/fuzz/kernelgpt/specgen.py" --auto-fallback
         python3 "$ROOT/fuzz/syzgpt/seedgen.py" --auto-fallback
-        python3 "$ROOT/fuzz/campaign.py" "$@"
+        python3 "$ROOT/fuzz/campaign.py" --prune-normal "$@"
         ;;
     *)
         echo "Usage: $0 {setup|extract|specgen|seedgen|fuzz|triage|test|all} [args...]" >&2
