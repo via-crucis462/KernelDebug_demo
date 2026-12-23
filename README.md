@@ -69,9 +69,15 @@ cp .env.example .env
 
 ## 快速开始
 
-### 1. 一键运行全流程
+### 1. 克隆仓库与一键运行全流程
+
+本项目包含两层 Git 子模块（顶层 `asterinas`、`KernelGPT`、`SyzGPT`，以及嵌套的 `KernelGPT/syzkaller`；**无需**拉取数 GB 的 `KernelGPT/linux`）：
 
 ```bash
+# 新克隆仓库后初始化所需子模块（跳过庞大的 KernelGPT/linux），或直接由 setup 自动拉取
+git submodule update --init --depth 1 asterinas KernelGPT SyzGPT
+git -C KernelGPT submodule update --init --depth 1 syzkaller
+
 make all
 # 等价于 ./fuzz/run.sh all
 ```

@@ -7,6 +7,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+git config --global --add safe.directory '*' || true
+
 echo "[devcontainer] Verifying pre-installed toolchains..."
 go version
 python3 --version

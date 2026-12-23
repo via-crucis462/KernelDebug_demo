@@ -9,6 +9,41 @@ source "$ROOT/fuzz/env/common.sh"
 
 step() { printf '\n==> %s\n' "$*"; }
 
+setup_submodules() {
+    # Ensure top-level submodules (asterinas, KernelGPT, SyzGPT) and nested
+    # KernelGPT/syzkaller are initialized on a fresh `git clone`, while
+    # intentionally skipping KernelGPT/linux (multi-GB Linux kernel tree).
+    [[ -e "$ROOT/.git" ]] || return 0
+
+    local need_top=0
+    for sub_marker in "asterinas/Cargo.toml" "KernelGPT/pyproject.toml" "SyzGPT/config.py"; do
+        local sub_dir="${sub_marker%%/*}"
+        if [[ ! -f "$ROOT/$sub_marker" ]]; then
+            # Remove any untracked files (e.g. tools copied before submodule init)
+            # so `git submodule update` does not fail on a non-empty directory.
+            [[ ! -e "$ROOT/$sub_dir/.git" ]] && rm -rf "$ROOT/$sub_dir"
+            need_top=1
+        fi
+    done
+    if [[ "$need_top" -eq 1 ]]; then
+        step "Initializing top-level git submodules (asterinas, KernelGPT, SyzGPT)"
+        git -C "$ROOT" submodule update --init --depth 1 asterinas KernelGPT SyzGPT \
+            || git -C "$ROOT" submodule update --init asterinas KernelGPT SyzGPT
+    fi
+
+    if [[ ! -f "$SYZ/go.mod" ]]; then
+        step "Initializing nested submodule KernelGPT/syzkaller (skipping KernelGPT/linux)"
+        [[ ! -e "$SYZ/.git" ]] && rm -rf "$SYZ"
+        git -C "$ROOT/KernelGPT" submodule update --init --depth 1 syzkaller \
+            || git -C "$ROOT/KernelGPT" submodule update --init syzkaller
+    fi
+
+    [[ -f "$SYZ/go.mod" ]] || {
+        echo "error: $SYZ/go.mod still missing; initialize git submodules first." >&2
+        exit 1
+    }
+}
+
 setup_go() {
     if [[ -x "$GO" ]] && "$GO" version | grep -qE "go1\.(2[1-9]|[3-9][0-9])"; then return; fi
     step "Installing Go $GO_VERSION"
@@ -78,9 +113,10 @@ build_kernel() {
 }
 
 case "${1:-all}" in
+    submodules) setup_submodules ;;
     go) setup_go ;;
-    syzkaller) setup_go; build_syzkaller ;;
-    kernel) build_kernel ;;
-    all) setup_go; build_syzkaller; build_kernel ;;
-    *) echo "usage: $0 [go|syzkaller|kernel|all]" >&2; exit 2 ;;
+    syzkaller) setup_submodules; setup_go; build_syzkaller ;;
+    kernel) setup_submodules; build_kernel ;;
+    all) setup_submodules; setup_go; build_syzkaller; build_kernel ;;
+    *) echo "usage: $0 [submodules|go|syzkaller|kernel|all]" >&2; exit 2 ;;
 esac

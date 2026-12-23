@@ -49,4 +49,7 @@ ENV RUSTUP_TOOLCHAIN=nightly-2026-07-21 \
     GOFLAGS=-buildvcs=false \
     PATH="/usr/local/go/bin:/root/.cargo/bin:/usr/local/qemu/bin:${PATH}"
 
+# Avoid git "dubious ownership" errors when container root accesses bind-mounted host repos.
+RUN git config --system --add safe.directory '*'
+
 WORKDIR /workspace
